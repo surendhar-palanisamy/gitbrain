@@ -1,0 +1,18 @@
+{
+  "agy-self-evolution": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "python3 ~/.gemini/self-evolution/bin/agy_evolve.py inject",
+        "timeout": 5
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python3 ~/.gemini/self-evolution/bin/agy_evolve.py stop-hook",
+        "timeout": 10
+      }
+    ]
+  }
+}
