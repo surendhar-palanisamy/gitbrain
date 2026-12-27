@@ -41,8 +41,8 @@ cd gitbrain
 | --- | :---: | :---: | :---: | :---: |
 | **Claude Code** | `~/.claude/projects/*/*.jsonl` | Yes (`--format claude`) | Yes | `claude -p` |
 | **Google Antigravity** | `~/.gemini/antigravity*/brain/` | Yes (`--format agy`) | Yes | `agy --print` |
-| **Codex CLI** | `~/.codex/sessions/**/*.jsonl` | Plain Markdown (`--format plain`) | Via `scan` | `codex exec` |
-| **T3 Code / Any CLI** | Shared `~/.gitbrain/` + `AGENTS.md` | `--format plain` | Via CLI / skill | Auto-detected CLI |
+| **Codex CLI** | `~/.codex/sessions/**/*.jsonl` | Via skill / `--format plain` | Via `scan` | `codex exec` |
+| **T3 Code** | Scans `~/.t3/userdata/providers/antigravity/*/antigravity-acp/brain/` + underlying Claude/Codex sessions | Inherits hooks from underlying Antigravity / Claude provider | Inherits provider Stop hook | Auto-detected CLI |
 
 ## How it works
 

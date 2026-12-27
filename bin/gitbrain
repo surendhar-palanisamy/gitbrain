@@ -64,6 +64,7 @@ BRAIN_ROOTS = [
 ]
 CLAUDE_PROJECTS_ROOT = HOME / ".claude" / "projects"
 CODEX_SESSIONS_ROOT = HOME / ".codex" / "sessions"
+T3_AGY_PROVIDERS_ROOT = HOME / ".t3" / "userdata" / "providers" / "antigravity"
 
 CAPS = {
     "memory": 75_000,
@@ -673,6 +674,8 @@ def cmd_stop_hook(_args: argparse.Namespace) -> int:
                 surface = "claude"
             elif ".codex" in tp:
                 surface = "codex"
+            elif ".t3/userdata/providers/antigravity" in tp:
+                surface = "t3-agy"
             elif "antigravity-cli" in tp:
                 surface = "agy-cli"
             elif "antigravity-ide" in tp:
@@ -1184,6 +1187,19 @@ def _discover_transcripts(surface_filter: str, cutoff: float) -> list[tuple[floa
         except OSError:
             continue
 
+    # 1b. T3 Code Antigravity ACP brains (~/.t3/userdata/providers/antigravity/*/antigravity-acp/brain/)
+    if T3_AGY_PROVIDERS_ROOT.is_dir():
+        try:
+            for inst in T3_AGY_PROVIDERS_ROOT.iterdir():
+                brain_dir = inst / "antigravity-acp" / "brain"
+                if not brain_dir.is_dir():
+                    continue
+                for entry in brain_dir.iterdir():
+                    if entry.is_dir():
+                        add_if_recent("t3-agy", entry.name, entry / ".system_generated" / "logs" / "transcript.jsonl")
+        except OSError:
+            pass
+
     # 2. Claude Code (~/.claude/projects/*/*.jsonl)
     if CLAUDE_PROJECTS_ROOT.is_dir():
         try:
@@ -1627,7 +1643,7 @@ def build_parser() -> argparse.ArgumentParser:
     sc.add_argument("--limit", type=int, default=200, help="Max transcripts to inspect")
     sc.add_argument(
         "--surface",
-        choices=["all", "claude", "codex", "agy-app", "agy-cli", "agy-ide"],
+        choices=["all", "claude", "codex", "agy-app", "agy-cli", "agy-ide", "t3-agy"],
         default="all",
     )
 
