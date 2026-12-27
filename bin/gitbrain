@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Self-evolution engine for Google Antigravity (git-versioned memory, FTS5 recall, skills, proposals).
+"""gitbrain: Zero-dependency, git-versioned memory, FTS5 recall, and skill evolution for coding agents.
 
-Stdlib-only Python 3. Safe to invoke from Antigravity SessionStart and Stop lifecycle hooks.
-Optionally reads an external memory directory read-only for deduplication via AGY_EVOLVE_READONLY_MEMORY_DIR.
+Supports Claude Code, Codex CLI, Google Antigravity, T3 Code, and any CLI agent.
+Stdlib-only Python 3. Every learned entry is committed to a local Git repository.
 """
 from __future__ import annotations
 
@@ -18,32 +18,52 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 from typing import Any
 
 HOME = pathlib.Path.home()
-STORE_DIR = pathlib.Path(os.environ.get("AGY_EVOLVE_STORE_DIR", str(HOME / ".gemini" / "self-evolution"))).expanduser()
+STORE_DIR = pathlib.Path(
+    os.environ.get("GITBRAIN_HOME")
+    or os.environ.get("AGY_EVOLVE_STORE_DIR")
+    or str(HOME / ".gitbrain")
+).expanduser()
 STATE_DIR = STORE_DIR / "state"
 DB_PATH = STATE_DIR / "evolution.db"
 IDLE_LOG = STATE_DIR / "idle.log"
 IDLE_LOCK = STATE_DIR / "idle_review.lock"
-IDLE_MODEL = os.environ.get("AGY_EVOLVE_MODEL", "gemini-helium-high")
-AGY_BIN = os.environ.get("AGY_EVOLVE_BIN", str(HOME / ".local" / "bin" / "agy"))
+IDLE_PROVIDER = (os.environ.get("GITBRAIN_PROVIDER") or "auto").strip().lower()
+IDLE_MODEL = (
+    os.environ.get("GITBRAIN_MODEL")
+    or os.environ.get("AGY_EVOLVE_MODEL")
+    or ""
+).strip()
+AGY_BIN = os.environ.get("GITBRAIN_AGY_BIN") or os.environ.get("AGY_EVOLVE_BIN") or str(HOME / ".local" / "bin" / "agy")
 MEMORY_FILE = STORE_DIR / "MEMORY.md"
 USER_FILE = STORE_DIR / "USER.md"
 PROPOSALS_DIR = STORE_DIR / "proposals"
 REVIEWS_DIR = STORE_DIR / "reviews"
 ARCHIVE_DIR = STORE_DIR / "archive"
 SKILLS_BACKUP_DIR = STORE_DIR / "skills"
-AGY_SKILLS_DIR = pathlib.Path(os.environ.get("AGY_EVOLVE_SKILLS_DIR", str(HOME / ".gemini" / "config" / "skills"))).expanduser()
-_ro_dir = os.environ.get("AGY_EVOLVE_READONLY_MEMORY_DIR", "").strip()
+AGY_SKILLS_DIR = pathlib.Path(
+    os.environ.get("GITBRAIN_SKILLS_DIR")
+    or os.environ.get("AGY_EVOLVE_SKILLS_DIR")
+    or str(HOME / ".agents" / "skills")
+).expanduser()
+_ro_dir = (
+    os.environ.get("GITBRAIN_READONLY_MEMORY_DIR")
+    or os.environ.get("AGY_EVOLVE_READONLY_MEMORY_DIR")
+    or ""
+).strip()
 READONLY_MEMORY_DIR = pathlib.Path(_ro_dir).expanduser() if _ro_dir else None
 
 BRAIN_ROOTS = [
-    ("app", HOME / ".gemini" / "antigravity" / "brain"),
-    ("cli", HOME / ".gemini" / "antigravity-cli" / "brain"),
-    ("ide", HOME / ".gemini" / "antigravity-ide" / "brain"),
+    ("agy-app", HOME / ".gemini" / "antigravity" / "brain"),
+    ("agy-cli", HOME / ".gemini" / "antigravity-cli" / "brain"),
+    ("agy-ide", HOME / ".gemini" / "antigravity-ide" / "brain"),
 ]
+CLAUDE_PROJECTS_ROOT = HOME / ".claude" / "projects"
+CODEX_SESSIONS_ROOT = HOME / ".codex" / "sessions"
 
 CAPS = {
     "memory": 75_000,
@@ -51,8 +71,10 @@ CAPS = {
     "inject_total": 155_000,
 }
 
-REVIEW_MARKER = "[AGY-SELF-EVOLVE-RUN]"
-MANAGED_TAG = "managed-by: agy-self-evolution"
+REVIEW_MARKER = "[GITBRAIN-REVIEW-RUN]"
+LEGACY_REVIEW_MARKER = "[AGY-SELF-EVOLVE-RUN]"
+MANAGED_TAG = "managed-by: gitbrain"
+LEGACY_MANAGED_TAG = "managed-by: agy-self-evolution"
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$")
 USER_REQ_RE = re.compile(r"<USER_REQUEST>\s*(.*?)(?:\s*</USER_REQUEST>|$)", re.DOTALL)
 
@@ -110,15 +132,15 @@ def ensure_layout() -> None:
         pass
     if not MEMORY_FILE.exists():
         MEMORY_FILE.write_text(
-            "# Antigravity Learned Memory\n\n"
+            "# gitbrain Learned Memory\n\n"
             "Durable environment facts, repo conventions, and verified fixes.\n"
             "Cap: 75,000 characters.\n",
             encoding="utf-8",
         )
     if not USER_FILE.exists():
         USER_FILE.write_text(
-            "# Antigravity User Preferences\n\n"
-            "User corrections, communication habits, and workflow preferences.\n"
+            "# gitbrain User Preferences\n\n"
+            "User corrections, background, communication habits, and workflow preferences.\n"
             "Cap: 75,000 characters.\n",
             encoding="utf-8",
         )
@@ -131,14 +153,14 @@ def ensure_layout() -> None:
             stderr=subprocess.DEVNULL,
         )
         subprocess.run(
-            ["git", "config", "user.name", "Antigravity Self-Evolution"],
+            ["git", "config", "user.name", "gitbrain"],
             cwd=str(STORE_DIR),
             check=False,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
         subprocess.run(
-            ["git", "config", "user.email", "agy-self-evolution@localhost"],
+            ["git", "config", "user.email", "gitbrain@localhost"],
             cwd=str(STORE_DIR),
             check=False,
             stdout=subprocess.DEVNULL,
@@ -275,6 +297,126 @@ def clip(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 3] + "..."
 
 
+def _extract_block_text(content: Any) -> str:
+    """Extract plain text from string or Claude/Codex list-of-blocks message content."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for item in content:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict):
+                t = item.get("type")
+                if t in ("text", "input_text", "output_text") and item.get("text"):
+                    parts.append(str(item["text"]))
+        return "\n".join(parts)
+    return ""
+
+
+def _parse_transcript_record(rec: dict[str, Any], idx: int) -> dict[str, Any]:
+    """Normalize Antigravity, Claude Code, and Codex CLI JSONL records into one uniform event."""
+    step_index = int(rec.get("step_index", idx))
+    rec_type = str(rec.get("type") or "")
+    created_at = str(rec.get("created_at") or rec.get("timestamp") or now_iso())
+
+    # 1. Google Antigravity format
+    if rec_type in ("USER_INPUT", "PLANNER_RESPONSE", "GENERIC"):
+        content = str(rec.get("content") or "")
+        if rec_type == "USER_INPUT":
+            return {"step": step_index, "role": "user", "text": extract_user_text(content), "created_at": created_at}
+        if rec_type == "PLANNER_RESPONSE":
+            tool_hint = ""
+            tcs = rec.get("tool_calls")
+            if isinstance(tcs, list) and tcs:
+                names = []
+                for tc in tcs[:2]:
+                    if isinstance(tc, dict):
+                        nm = tc.get("name") or tc.get("tool") or ""
+                        args = tc.get("args") or tc.get("arguments") or {}
+                        if isinstance(args, dict):
+                            hint = args.get("CommandLine") or args.get("Path") or args.get("query") or ""
+                            if hint:
+                                names.append(f"{nm}({clip(redact(str(hint)), 48)})")
+                            elif nm:
+                                names.append(str(nm))
+                tool_hint = "; ".join(names)
+            return {"step": step_index, "role": "assistant", "text": content.strip(), "tool_hint": tool_hint, "created_at": created_at}
+        status = str(rec.get("status") or "")
+        err = rec.get("error")
+        exit_code = rec.get("exit_code")
+        is_err = status == "ERROR" or bool(err) or (exit_code is not None and exit_code != 0)
+        return {
+            "step": step_index,
+            "role": "tool_result",
+            "is_error": is_err,
+            "exit_code": exit_code,
+            "error_text": str(err or content),
+            "created_at": created_at,
+        }
+
+    # 2. Claude Code format (~/.claude/projects/*/*.jsonl)
+    if rec_type in ("user", "assistant") and isinstance(rec.get("message"), dict):
+        msg = rec["message"]
+        content = msg.get("content")
+        if rec_type == "user":
+            # Check for tool_result errors embedded in Claude user turn
+            if isinstance(content, list):
+                for block in content:
+                    if isinstance(block, dict) and block.get("type") == "tool_result" and block.get("is_error"):
+                        return {
+                            "step": step_index,
+                            "role": "tool_result",
+                            "is_error": True,
+                            "exit_code": None,
+                            "error_text": _extract_block_text(block.get("content")) or str(block.get("content") or ""),
+                            "created_at": created_at,
+                        }
+            return {"step": step_index, "role": "user", "text": _extract_block_text(content).strip(), "created_at": created_at}
+        tool_hint = ""
+        if isinstance(content, list):
+            names = []
+            for block in content:
+                if isinstance(block, dict) and block.get("type") == "tool_use":
+                    nm = block.get("name") or ""
+                    inp = block.get("input") or {}
+                    hint = inp.get("command") or inp.get("file_path") or inp.get("pattern") or "" if isinstance(inp, dict) else ""
+                    names.append(f"{nm}({clip(redact(str(hint)), 48)})" if hint else str(nm))
+            tool_hint = "; ".join(names[:2])
+        return {"step": step_index, "role": "assistant", "text": _extract_block_text(content).strip(), "tool_hint": tool_hint, "created_at": created_at}
+
+    # 3. Codex CLI format (~/.codex/sessions/**/*.jsonl)
+    if rec_type == "event_msg" and isinstance(rec.get("payload"), dict):
+        pl = rec["payload"]
+        if pl.get("type") == "user_message" and pl.get("message"):
+            return {"step": step_index, "role": "user", "text": str(pl["message"]).strip(), "created_at": created_at}
+    if rec_type == "response_item" and isinstance(rec.get("payload"), dict):
+        pl = rec["payload"]
+        ptype = pl.get("type")
+        if ptype == "message":
+            role = pl.get("role")
+            if role in ("user", "assistant"):
+                return {"step": step_index, "role": role, "text": _extract_block_text(pl.get("content")).strip(), "created_at": created_at}
+        elif ptype == "function_call":
+            nm = pl.get("name") or ""
+            return {"step": step_index, "role": "assistant", "text": "", "tool_hint": str(nm), "created_at": created_at}
+        elif ptype == "function_call_output":
+            out = str(pl.get("output") or "")
+            exit_m = re.search(r"(?:Exit code|Process exited with code):\s*(-?\d+)", out, re.IGNORECASE)
+            exit_code = int(exit_m.group(1)) if exit_m else None
+            is_err = (exit_code is not None and exit_code != 0) or bool(re.search(r"(?m)^(Traceback|Error:|fatal:)", out))
+            return {
+                "step": step_index,
+                "role": "tool_result",
+                "is_error": is_err,
+                "exit_code": exit_code,
+                "error_text": out,
+                "created_at": created_at,
+            }
+
+    return {"step": step_index, "role": "other", "created_at": created_at}
+
+
 def ingest_transcript(
     conn: sqlite3.Connection,
     transcript_path: pathlib.Path,
@@ -282,7 +424,7 @@ def ingest_transcript(
     surface: str,
     force: bool = False,
 ) -> dict[str, Any]:
-    """Incrementally parse one transcript.jsonl and record new signals into SQLite + FTS5."""
+    """Incrementally parse one transcript JSONL (Antigravity, Claude Code, or Codex) into SQLite + FTS5."""
     if not transcript_path.is_file():
         return {"skipped": "missing"}
     try:
@@ -320,44 +462,33 @@ def ingest_transcript(
                     rec = json.loads(line)
                 except json.JSONDecodeError:
                     continue
-                step_index = int(rec.get("step_index", idx))
-                rec_type = rec.get("type", "")
-                content = str(rec.get("content") or "")
-                created_at = str(rec.get("created_at") or now_iso())
+                if not isinstance(rec, dict):
+                    continue
+                ev = _parse_transcript_record(rec, idx)
+                step_index = ev["step"]
+                role = ev["role"]
+                created_at = ev["created_at"]
 
                 # Detect self-evolution review runs early to prevent recursive feedback loops.
-                if step_index <= 2 and rec_type == "USER_INPUT" and REVIEW_MARKER in content:
-                    skipped_reason = "self_review_run"
-                    break
+                if step_index <= 2 and role == "user":
+                    utxt_raw = ev.get("text") or ""
+                    if REVIEW_MARKER in utxt_raw or LEGACY_REVIEW_MARKER in utxt_raw:
+                        skipped_reason = "self_review_run"
+                        break
 
-                if rec_type == "PLANNER_RESPONSE":
-                    tcs = rec.get("tool_calls")
-                    if isinstance(tcs, list) and tcs:
-                        names = []
-                        for tc in tcs[:2]:
-                            if isinstance(tc, dict):
-                                nm = tc.get("name") or tc.get("tool") or ""
-                                args = tc.get("args") or tc.get("arguments") or {}
-                                if isinstance(args, dict):
-                                    hint = args.get("CommandLine") or args.get("Path") or args.get("query") or ""
-                                    if hint:
-                                        names.append(f"{nm}({clip(redact(str(hint)), 48)})")
-                                    elif nm:
-                                        names.append(str(nm))
-                        if names:
-                            last_tool_cmd = "; ".join(names)
+                if role == "assistant" and ev.get("tool_hint"):
+                    last_tool_cmd = ev["tool_hint"]
 
                 if step_index <= last_step:
                     continue
                 if step_index > max_step:
                     max_step = step_index
 
-                if rec_type == "USER_INPUT":
-                    user_text = redact(extract_user_text(content))
+                if role == "user":
+                    user_text = redact(ev.get("text") or "")
                     if not user_text:
                         continue
                     user_turns += 1
-                    # Skip long initial prompts (often scripted worker/orchestrator briefs containing "never"/"always").
                     is_short_pref = len(user_text) <= 320 and not user_text.lstrip().startswith(("#", "/plan", "Act as "))
                     is_followup_correction = user_turns > 1 and len(user_text) <= 800
                     is_correction = bool(CORRECTION_RE.search(user_text)) and (is_followup_correction or is_short_pref)
@@ -377,34 +508,26 @@ def ingest_transcript(
                                 (conversation_id, "correction", detail, created_at),
                             )
 
-                elif rec_type == "GENERIC":
-                    status = str(rec.get("status") or "")
-                    err = rec.get("error")
-                    exit_code = rec.get("exit_code")
-                    is_err = (
-                        status == "ERROR"
-                        or bool(err)
-                        or (exit_code is not None and exit_code != 0)
+                elif role == "tool_result" and ev.get("is_error"):
+                    error_count += 1
+                    err_txt = redact(ev.get("error_text") or "")
+                    exit_code = ev.get("exit_code")
+                    ctx = f"[{last_tool_cmd}] " if last_tool_cmd else ""
+                    if exit_code not in (None, 0):
+                        ctx += f"(exit {exit_code}) "
+                    summary = clip(ctx + err_txt, 180)
+                    detail = (ctx + err_txt)[:1200]
+                    cur = conn.execute(
+                        "INSERT OR IGNORE INTO signals(conversation_id, step_index, kind, summary, detail, created_at) "
+                        "VALUES (?, ?, 'error', ?, ?, ?)",
+                        (conversation_id, step_index, summary, detail, created_at),
                     )
-                    if is_err:
-                        error_count += 1
-                        err_txt = redact(str(err or content))
-                        ctx = f"[{last_tool_cmd}] " if last_tool_cmd else ""
-                        if exit_code not in (None, 0):
-                            ctx += f"(exit {exit_code}) "
-                        summary = clip(ctx + err_txt, 180)
-                        detail = (ctx + err_txt)[:1200]
-                        cur = conn.execute(
-                            "INSERT OR IGNORE INTO signals(conversation_id, step_index, kind, summary, detail, created_at) "
-                            "VALUES (?, ?, 'error', ?, ?, ?)",
-                            (conversation_id, step_index, summary, detail, created_at),
+                    if cur.rowcount:
+                        new_signals += 1
+                        conn.execute(
+                            "INSERT INTO events_fts(conversation_id, kind, text, created_at) VALUES (?, ?, ?, ?)",
+                            (conversation_id, "error", detail, created_at),
                         )
-                        if cur.rowcount:
-                            new_signals += 1
-                            conn.execute(
-                                "INSERT INTO events_fts(conversation_id, kind, text, created_at) VALUES (?, ?, ?, ?)",
-                                (conversation_id, "error", detail, created_at),
-                            )
     except OSError:
         return {"skipped": "read_error"}
 
@@ -461,13 +584,14 @@ def has_substantive_entries(md: str) -> bool:
 def cmd_init(_args: argparse.Namespace) -> int:
     conn = open_db()
     conn.close()
-    git_commit("chore: initialize Antigravity self-evolution store")
+    git_commit("chore: initialize gitbrain store")
     print(json.dumps({"ok": True, "store": str(STORE_DIR), "git": git_head_summary()}, indent=2))
     return 0
 
 
-def cmd_inject(_args: argparse.Namespace) -> int:
-    """SessionStart hook output (strict Antigravity protojson schema)."""
+def cmd_inject(args: argparse.Namespace) -> int:
+    """SessionStart hook output for Antigravity, Claude Code, or plain Markdown."""
+    fmt = getattr(args, "format", "agy") or "agy"
     try:
         conn = open_db()
         parts: list[str] = []
@@ -483,7 +607,7 @@ def cmd_inject(_args: argparse.Namespace) -> int:
             clean = strip_comments(text)
             if len(clean) > cap:
                 clean = clean[:cap] + "\n...[truncated]"
-            parts.append(f"## Antigravity {label}\n{clean}")
+            parts.append(f"## gitbrain {label}\n{clean}")
 
         unreviewed = conn.execute("SELECT COUNT(*) FROM signals WHERE reviewed = 0").fetchone()[0]
         pending_props = list(PROPOSALS_DIR.glob("*.md")) if PROPOSALS_DIR.is_dir() else []
@@ -491,17 +615,17 @@ def cmd_inject(_args: argparse.Namespace) -> int:
 
         meta_notes = []
         if pending_props:
-            meta_notes.append(f"{len(pending_props)} pending skill proposal(s) in ~/.gemini/self-evolution/proposals/")
+            meta_notes.append(f"{len(pending_props)} pending skill proposal(s) in {PROPOSALS_DIR}")
         if unreviewed >= 25:
-            meta_notes.append(f"{unreviewed} unreviewed friction signals queued (use the `self-evolution` skill to review)")
+            meta_notes.append(f"{unreviewed} unreviewed friction signals queued (use the `gitbrain` skill to review)")
 
         if not parts and not meta_notes:
-            print("{}")
+            print("" if fmt == "plain" else "{}")
             return 0
 
         header = (
-            "Learned context from Antigravity self-evolution (`~/.gemini/self-evolution/`). "
-            "Use the `self-evolution` skill when recording durable corrections or reviewing recent sessions."
+            f"Learned context from gitbrain (`{STORE_DIR}`). "
+            "Use the `gitbrain` skill when recording durable corrections or reviewing recent sessions."
         )
         body = "\n\n".join(parts)
         if meta_notes:
@@ -509,26 +633,52 @@ def cmd_inject(_args: argparse.Namespace) -> int:
         msg = f"{header}\n\n{body}"
         if len(msg) > CAPS["inject_total"]:
             msg = msg[: CAPS["inject_total"]] + "\n...[truncated]"
-        print(json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": msg}}]}))
+
+        if fmt == "plain":
+            print(msg)
+        elif fmt == "claude":
+            print(
+                json.dumps(
+                    {
+                        "hookSpecificOutput": {
+                            "hookEventName": "SessionStart",
+                            "additionalContext": msg,
+                        }
+                    }
+                )
+            )
+        else:
+            print(json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": msg}}]}))
         return 0
     except Exception:
-        print("{}")
+        print("" if fmt == "plain" else "{}")
         return 0
 
 
 def cmd_stop_hook(_args: argparse.Namespace) -> int:
-    """Stop hook: incrementally ingest transcript and queue a 5-min idle auto-review."""
+    """Stop hook (Antigravity & Claude Code): ingest transcript and queue a 5-min idle auto-review."""
     try:
         raw = sys.stdin.read()
         payload = json.loads(raw) if raw.strip() else {}
-        if payload.get("continuationActive"):
+        if payload.get("continuationActive") or payload.get("stop_hook_active"):
             print('{"decision":""}')
             return 0
-        tp = payload.get("transcriptPath") or ""
-        cid = payload.get("conversationId") or ""
+        tp = payload.get("transcriptPath") or payload.get("transcript_path") or ""
+        cid = payload.get("conversationId") or payload.get("session_id") or ""
+        if tp and not cid:
+            cid = pathlib.Path(tp).stem
         if tp and cid:
             tpath = pathlib.Path(tp)
-            surface = "cli" if "antigravity-cli" in tp else ("ide" if "antigravity-ide" in tp else "app")
+            if ".claude" in tp:
+                surface = "claude"
+            elif ".codex" in tp:
+                surface = "codex"
+            elif "antigravity-cli" in tp:
+                surface = "agy-cli"
+            elif "antigravity-ide" in tp:
+                surface = "agy-ide"
+            else:
+                surface = "agy-app"
             conn = open_db()
             res = ingest_transcript(conn, tpath, cid, surface)
             if res.get("skipped") != "self_review_run":
@@ -628,10 +778,11 @@ def _extract_json_object(raw: str) -> dict[str, Any] | None:
 
 _extra_prefixes = tuple(
     p.strip()
-    for p in os.environ.get("AGY_EVOLVE_SKIP_PREFIXES", "").split(",")
+    for p in (os.environ.get("GITBRAIN_SKIP_PREFIXES") or os.environ.get("AGY_EVOLVE_SKIP_PREFIXES") or "").split(",")
     if p.strip()
 )
 AUTOMATION_PROMPT_PREFIXES = (
+    "Run gitbrain ",
     "Run Antigravity self-evolution ",
 ) + _extra_prefixes
 
@@ -641,7 +792,7 @@ def _read_recent_chat_excerpt(
     since_step: int = -1,
     max_chars: int = 3500,
 ) -> tuple[str, bool, int]:
-    """Extract redacted recent user turns and brief assistant replies from a normal chat."""
+    """Extract redacted recent user turns and brief assistant replies from any supported transcript."""
     if not transcript_path.is_file():
         return "", False, since_step
     is_automation = False
@@ -658,13 +809,15 @@ def _read_recent_chat_excerpt(
                     rec = json.loads(line)
                 except json.JSONDecodeError:
                     continue
-                step_index = int(rec.get("step_index", idx))
+                if not isinstance(rec, dict):
+                    continue
+                ev = _parse_transcript_record(rec, idx)
+                step_index = ev["step"]
                 if step_index > max_seen_step:
                     max_seen_step = step_index
-                rec_type = rec.get("type", "")
-                content = str(rec.get("content") or "")
-                if rec_type == "USER_INPUT":
-                    utxt = extract_user_text(content)
+                role = ev["role"]
+                if role == "user":
+                    utxt = (ev.get("text") or "").strip()
                     if not utxt:
                         continue
                     if not first_user_seen:
@@ -673,8 +826,8 @@ def _read_recent_chat_excerpt(
                             is_automation = True
                     if step_index > since_step:
                         entries.append(f"USER (step {step_index}): {clip(redact(utxt), 700)}")
-                elif rec_type == "PLANNER_RESPONSE" and step_index > since_step:
-                    atxt = content.strip()
+                elif role == "assistant" and step_index > since_step:
+                    atxt = (ev.get("text") or "").strip()
                     if atxt:
                         entries.append(f"ASSISTANT (step {step_index}): {clip(redact(atxt), 400)}")
     except OSError:
@@ -692,12 +845,37 @@ def _read_recent_chat_excerpt(
     return "\n\n".join(kept), False, max_seen_step
 
 
+def _resolve_reviewer_provider(preferred: str = "") -> tuple[str, str]:
+    """Resolve headless reviewer CLI among claude, codex, and agy."""
+    choice = (preferred or IDLE_PROVIDER or "auto").strip().lower()
+    candidates = (
+        [choice]
+        if choice in ("agy", "claude", "codex")
+        else ["claude", "codex", "agy"]
+    )
+    for prov in candidates:
+        if prov == "agy":
+            exe = shutil.which("agy") or (AGY_BIN if pathlib.Path(AGY_BIN).is_file() else None)
+            if exe:
+                return "agy", exe
+        elif prov == "claude":
+            exe = shutil.which("claude")
+            if exe:
+                return "claude", exe
+        elif prov == "codex":
+            exe = shutil.which("codex")
+            if exe:
+                return "codex", exe
+    raise RuntimeError("No supported headless reviewer CLI found on PATH (tried: claude, codex, agy).")
+
+
 def _run_idle_llm_review(
     cid: str,
     sigs: list[sqlite3.Row],
     chat_excerpt: str = "",
+    provider: str = "",
 ) -> dict[str, Any]:
-    """Run read-only headless agy analysis with strict JSON schema; Python validates and applies writes."""
+    """Run read-only headless review via Claude Code, Codex, or Antigravity with strict JSON schema."""
     existing_mem = strip_comments(MEMORY_FILE.read_text(encoding="utf-8", errors="replace")) if MEMORY_FILE.is_file() else ""
     existing_usr = strip_comments(USER_FILE.read_text(encoding="utf-8", errors="replace")) if USER_FILE.is_file() else ""
     readonly_excerpt = read_readonly_memory_lower()[:4000]
@@ -747,13 +925,13 @@ def _run_idle_llm_review(
         else ""
     )
     prompt = (
-        f"{REVIEW_MARKER} You are the Antigravity read-only self-evolution analyst. "
+        f"{REVIEW_MARKER} You are the gitbrain read-only self-evolution analyst. "
         "Do NOT call any tools. Review BOTH the friction signals AND the recent redacted conversation excerpt "
         "from one idle chat, and extract ONLY durable, generalizable, non-secret lessons (max 3): "
         "explicit user preferences/habits (target=user), verified environment facts/repo conventions/fixes (target=memory), "
         "and optional skill proposal (max 1) for repeated multi-step procedures. "
         "Skip routine one-off tasks, chit-chat, typos, transient outages, or facts already present "
-        "in existing memory. Return empty arrays if nothing durable was learned.\n\n"
+        "in existing memory. Return strict JSON matching the schema; return empty arrays if nothing durable was learned.\n\n"
         f"Conversation: {cid[:8]}\n"
         f"Existing USER.md:\n{existing_usr[:CAPS['user']]}\n\n"
         f"Existing MEMORY.md:\n{existing_mem[:CAPS['memory']]}\n\n"
@@ -761,23 +939,47 @@ def _run_idle_llm_review(
         f"Signals JSON:\n{json.dumps(sig_payload, indent=2)}\n\n"
         f"Recent Chat Excerpt (redacted):\n{excerpt_block}"
     )
-    agy_exe = shutil.which("agy") or AGY_BIN
-    cmd = [
-        agy_exe,
-        "--print-timeout", "150s",
-        "--model", IDLE_MODEL,
-        "--disable-slash-commands",
-        "--output-format", "json",
-        "--json-schema", schema,
-        "--print", prompt,
-    ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180, check=False)
-    if proc.returncode != 0:
-        raise RuntimeError(f"agy exited {proc.returncode}: {clip(proc.stderr or proc.stdout, 240)}")
-    parsed = _extract_json_object(proc.stdout)
-    if not parsed or "summary" not in parsed:
-        raise RuntimeError(f"invalid JSON output from agy: {clip(proc.stdout, 240)}")
-    return parsed
+
+    prov, exe = _resolve_reviewer_provider(provider)
+    tmp_schema: pathlib.Path | None = None
+    try:
+        if prov == "agy":
+            model = IDLE_MODEL or "gemini-helium-high"
+            cmd = [
+                exe,
+                "--print-timeout", "150s",
+                "--model", model,
+                "--disable-slash-commands",
+                "--output-format", "json",
+                "--json-schema", schema,
+                "--print", prompt,
+            ]
+        elif prov == "claude":
+            cmd = [exe, "-p", prompt, "--output-format", "json", "--json-schema", schema]
+            if IDLE_MODEL:
+                cmd += ["--model", IDLE_MODEL]
+        else:
+            fd, spath = tempfile.mkstemp(prefix="gitbrain-schema-", suffix=".json")
+            os.close(fd)
+            tmp_schema = pathlib.Path(spath)
+            tmp_schema.write_text(schema, encoding="utf-8")
+            cmd = [exe, "exec", "--output-schema", str(tmp_schema), prompt]
+            if IDLE_MODEL:
+                cmd += ["-m", IDLE_MODEL]
+
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180, check=False)
+        if proc.returncode != 0:
+            raise RuntimeError(f"{prov} exited {proc.returncode}: {clip(proc.stderr or proc.stdout, 240)}")
+        parsed = _extract_json_object(proc.stdout)
+        if not parsed or "summary" not in parsed:
+            raise RuntimeError(f"invalid JSON output from {prov}: {clip(proc.stdout, 240)}")
+        return parsed
+    finally:
+        if tmp_schema and tmp_schema.exists():
+            try:
+                tmp_schema.unlink()
+            except OSError:
+                pass
 
 
 def cmd_idle_sweep(args: argparse.Namespace) -> int:
@@ -866,7 +1068,7 @@ def cmd_idle_sweep(args: argparse.Namespace) -> int:
             conn.commit()
 
             try:
-                review = _run_idle_llm_review(cid, sigs, chat_excerpt=chat_excerpt)
+                review = _run_idle_llm_review(cid, sigs, chat_excerpt=chat_excerpt, provider=getattr(args, "provider", ""))
             except Exception as exc:
                 append_idle_log(f"ERROR cid={cid[:8]}: {exc}")
                 results.append({"conversation_id": cid, "error": str(exc)})
@@ -955,31 +1157,72 @@ def cmd_idle_status(_args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_scan(args: argparse.Namespace) -> int:
-    conn = open_db()
-    cutoff = time.time() - (args.days * 86400) if args.days > 0 else 0
+def _discover_transcripts(surface_filter: str, cutoff: float) -> list[tuple[float, str, str, pathlib.Path]]:
+    """Discover transcripts across Antigravity, Claude Code, Codex CLI, and custom extra roots."""
     candidates: list[tuple[float, str, str, pathlib.Path]] = []
+
+    def add_if_recent(surf: str, cid: str, path: pathlib.Path) -> None:
+        if surface_filter != "all" and surface_filter != surf:
+            return
+        if not path.is_file():
+            return
+        try:
+            mt = path.stat().st_mtime
+        except OSError:
+            return
+        if mt >= cutoff:
+            candidates.append((mt, surf, cid, path))
+
+    # 1. Google Antigravity brains
     for surface, root in BRAIN_ROOTS:
-        if args.surface != "all" and args.surface != surface:
-            continue
         if not root.is_dir():
             continue
         try:
-            entries = list(root.iterdir())
+            for entry in root.iterdir():
+                if entry.is_dir():
+                    add_if_recent(surface, entry.name, entry / ".system_generated" / "logs" / "transcript.jsonl")
         except OSError:
             continue
-        for entry in entries:
-            if not entry.is_dir():
+
+    # 2. Claude Code (~/.claude/projects/*/*.jsonl)
+    if CLAUDE_PROJECTS_ROOT.is_dir():
+        try:
+            for proj in CLAUDE_PROJECTS_ROOT.iterdir():
+                if not proj.is_dir():
+                    continue
+                for jf in proj.glob("*.jsonl"):
+                    add_if_recent("claude", f"claude-{jf.stem}", jf)
+        except OSError:
+            pass
+
+    # 3. Codex CLI (~/.codex/sessions/**/*.jsonl)
+    if CODEX_SESSIONS_ROOT.is_dir():
+        try:
+            for jf in CODEX_SESSIONS_ROOT.rglob("*.jsonl"):
+                add_if_recent("codex", f"codex-{jf.stem}", jf)
+        except OSError:
+            pass
+
+    # 4. Optional custom transcript roots: GITBRAIN_EXTRA_TRANSCRIPT_ROOTS="claude=/tmp/c,codex=/tmp/x"
+    extra_spec = os.environ.get("GITBRAIN_EXTRA_TRANSCRIPT_ROOTS", "").strip()
+    if extra_spec:
+        for item in extra_spec.split(","):
+            if "=" not in item:
                 continue
-            tp = entry / ".system_generated" / "logs" / "transcript.jsonl"
-            if not tp.is_file():
-                continue
-            try:
-                mt = tp.stat().st_mtime
-            except OSError:
-                continue
-            if mt >= cutoff:
-                candidates.append((mt, surface, entry.name, tp))
+            surf, raw_path = item.split("=", 1)
+            surf = surf.strip()
+            rpath = pathlib.Path(raw_path.strip()).expanduser()
+            if rpath.is_dir():
+                for jf in rpath.rglob("*.jsonl"):
+                    add_if_recent(surf, f"{surf}-{jf.stem}", jf)
+
+    return candidates
+
+
+def cmd_scan(args: argparse.Namespace) -> int:
+    conn = open_db()
+    cutoff = time.time() - (args.days * 86400) if args.days > 0 else 0
+    candidates = _discover_transcripts(args.surface, cutoff)
 
     candidates.sort(key=lambda x: x[0], reverse=True)
     if args.limit > 0:
@@ -1106,7 +1349,7 @@ def parse_skill_frontmatter(path: pathlib.Path) -> dict[str, str]:
         if ":" in line and not line.startswith(" "):
             k, v = line.split(":", 1)
             meta[k.strip()] = v.strip().strip('"').strip("'")
-    meta["_managed"] = "1" if MANAGED_TAG in txt else "0"
+    meta["_managed"] = "1" if (MANAGED_TAG in txt or LEGACY_MANAGED_TAG in txt) else "0"
     return meta
 
 
@@ -1366,17 +1609,27 @@ def cmd_status(args: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="agy_evolve.py", description="Antigravity self-evolution engine")
+    p = argparse.ArgumentParser(
+        prog="gitbrain",
+        description="Zero-dependency, git-versioned memory, FTS5 recall, and skill evolution for coding agents",
+    )
     sub = p.add_subparsers(dest="cmd", required=True)
 
     sub.add_parser("init", help="Initialize store, SQLite FTS5 DB, and git repo")
-    sub.add_parser("inject", help="SessionStart hook JSON output")
-    sub.add_parser("stop-hook", help="Stop hook incremental transcript ingestion")
 
-    sc = sub.add_parser("scan", help="Scan recent Antigravity transcripts for friction signals")
+    inj = sub.add_parser("inject", help="SessionStart hook output (Antigravity, Claude Code, or plain Markdown)")
+    inj.add_argument("--format", choices=["agy", "claude", "plain"], default="agy")
+
+    sub.add_parser("stop-hook", help="Stop hook incremental transcript ingestion (Antigravity & Claude Code)")
+
+    sc = sub.add_parser("scan", help="Scan recent transcripts (Claude Code, Codex, Antigravity) for friction signals")
     sc.add_argument("--days", type=int, default=7, help="Look back N days (0 = all)")
     sc.add_argument("--limit", type=int, default=200, help="Max transcripts to inspect")
-    sc.add_argument("--surface", choices=["all", "app", "cli", "ide"], default="all")
+    sc.add_argument(
+        "--surface",
+        choices=["all", "claude", "codex", "agy-app", "agy-cli", "agy-ide"],
+        default="all",
+    )
 
     sg = sub.add_parser("signals", help="List captured error/correction signals")
     sg.add_argument("--unreviewed", action="store_true")
@@ -1413,13 +1666,14 @@ def build_parser() -> argparse.ArgumentParser:
     ee.add_argument("--out", required=True)
     ee.add_argument("--limit", type=int, default=50)
 
-    sub.add_parser("status", help="Show self-evolution status JSON")
+    sub.add_parser("status", help="Show gitbrain status JSON")
     sub.add_parser("idle-status", help="Show chats waiting for 5-min idle review")
 
     iw = sub.add_parser("idle-sweep", help="Review chats inactive >= idle-seconds automatically")
     iw.add_argument("--idle-seconds", type=int, default=300)
     iw.add_argument("--limit", type=int, default=2)
     iw.add_argument("--conversation-id", default="")
+    iw.add_argument("--provider", choices=["auto", "claude", "codex", "agy"], default="auto")
     iw.add_argument("--dry-run", action="store_true")
     return p
 

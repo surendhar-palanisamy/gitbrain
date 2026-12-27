@@ -1,18 +1,44 @@
 {
-  "agy-self-evolution": {
-    "SessionStart": [
-      {
-        "type": "command",
-        "command": "python3 ~/.gemini/self-evolution/bin/agy_evolve.py inject",
-        "timeout": 5
-      }
-    ],
-    "Stop": [
-      {
-        "type": "command",
-        "command": "python3 ~/.gemini/self-evolution/bin/agy_evolve.py stop-hook",
-        "timeout": 10
-      }
-    ]
+  "antigravity_hooks_json": {
+    "gitbrain": {
+      "SessionStart": [
+        {
+          "type": "command",
+          "command": "python3 ~/.gitbrain/bin/gitbrain inject --format agy",
+          "timeout": 5
+        }
+      ],
+      "Stop": [
+        {
+          "type": "command",
+          "command": "python3 ~/.gitbrain/bin/gitbrain stop-hook",
+          "timeout": 10
+        }
+      ]
+    }
+  },
+  "claude_code_settings_json": {
+    "hooks": {
+      "SessionStart": [
+        {
+          "hooks": [
+            {
+              "type": "command",
+              "command": "python3 ~/.gitbrain/bin/gitbrain inject --format claude"
+            }
+          ]
+        }
+      ],
+      "Stop": [
+        {
+          "hooks": [
+            {
+              "type": "command",
+              "command": "python3 ~/.gitbrain/bin/gitbrain stop-hook"
+            }
+          ]
+        }
+      ]
+    }
   }
 }

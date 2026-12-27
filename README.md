@@ -1,102 +1,111 @@
-# agy-self-evolution
+# gitbrain
 
-A zero-dependency, git-versioned self-evolution engine for **Google Antigravity (`agy`)** and local coding agents.
+A zero-dependency, git-versioned brain for your coding agents (**Claude Code, Codex CLI, Google Antigravity, T3 Code**, and any CLI agent).
 
-Most coding agents start every session with goldfish memory, or ask you to run a separate vector database, Docker stack, or cloud memory API. `agy-self-evolution` takes the opposite approach: one stdlib-only Python script, a local SQLite FTS5 index, and plain Markdown files committed to a local Git repo so every learned lesson is inspectable and reversible with `git revert`.
+Coding agents forget your preferences, repeat the same repo mistakes, and lose hard-won workflows between sessions. Most memory tools ask you to run Docker, a vector database, or a cloud API.
+
+`gitbrain` takes the opposite path: **one stdlib-only Python CLI, a local SQLite FTS5 search index, and plain Markdown files committed to a local Git repo (`~/.gitbrain`)** — shared across every coding agent on your machine, inspectable with `git log -p`, and reversible with `git revert`.
 
 ## 1-Prompt Install (Recommended)
 
-Paste this directly into **Google Antigravity** (or T3 Code / Claude Code / Codex):
+Paste this into **Claude Code, Codex, Antigravity, or T3 Code**:
 
 ```text
-Install https://github.com/surendhar-palanisamy/agy-self-evolution — follow its INSTALL.md, inspect my setup, ask me the quick config questions, install it automatically, and verify it works.
+Install https://github.com/surendhar-palanisamy/gitbrain — follow its INSTALL.md, detect my installed coding agents, ask me the quick setup questions, install it automatically, and verify it works.
 ```
 
-Your agent will automatically check prerequisites (`./install.sh --check`), ask 3 short questions (idle background review, model, optional starter preferences), wire the lifecycle hooks, and run a live verification check.
+Your agent automatically runs `./install.sh --check`, detects which coding agents are installed on your machine, asks 3 short questions (with smart defaults), wires the lifecycle hooks and skills, and runs a live verification check.
 
 <details>
 <summary>Manual CLI install (if you prefer running it yourself)</summary>
 
 ```bash
-git clone https://github.com/surendhar-palanisamy/agy-self-evolution.git
-cd agy-self-evolution
+git clone https://github.com/surendhar-palanisamy/gitbrain.git
+cd gitbrain
 
-# macOS (with 5-minute background idle reviewer):
+# macOS (wires all detected agents + 5-minute background idle reviewer):
 ./install.sh --with-launchagent
 
-# Linux (with 5-minute background idle reviewer via cron):
+# Linux (wires all detected agents + 5-minute background idle reviewer via cron):
 ./install.sh --with-cron
 
-# Hooks + manual mode only:
+# Hooks + manual CLI only:
 ./install.sh
 ```
 
 </details>
 
+## Supported Agents
+
+| Agent | Transcript Scan & FTS5 Recall | Auto SessionStart Inject | Auto Stop Hook | Headless Idle Reviewer |
+| --- | :---: | :---: | :---: | :---: |
+| **Claude Code** | `~/.claude/projects/*/*.jsonl` | Yes (`--format claude`) | Yes | `claude -p` |
+| **Google Antigravity** | `~/.gemini/antigravity*/brain/` | Yes (`--format agy`) | Yes | `agy --print` |
+| **Codex CLI** | `~/.codex/sessions/**/*.jsonl` | Plain Markdown (`--format plain`) | Via `scan` | `codex exec` |
+| **T3 Code / Any CLI** | Shared `~/.gitbrain/` + `AGENTS.md` | `--format plain` | Via CLI / skill | Auto-detected CLI |
+
 ## How it works
 
 ```text
-  SessionStart hook ──▶ agy_evolve.py inject
+  SessionStart hook ──▶ gitbrain inject --format claude|agy|plain
                         └─ loads USER.md + MEMORY.md into context
 
-  Stop hook         ──▶ agy_evolve.py stop-hook
+  Stop hook         ──▶ gitbrain stop-hook
                         ├─ ingests new turns into SQLite FTS5
-                        ├─ extracts errors & user corrections
-                        └─ marks chat pending for idle review
+                        ├─ extracts tool errors & explicit user corrections
+                        └─ queues session for 5-minute idle review
 
-  Idle sweep (5m)   ──▶ agy_evolve.py idle-sweep --idle-seconds 300
+  Idle sweep (5m)   ──▶ gitbrain idle-sweep --idle-seconds 300
                         ├─ redacts secrets (API keys, tokens, bearers)
-                        ├─ runs read-only headless `agy` with JSON schema
-                        ├─ deduplicates and commits lessons to USER.md / MEMORY.md
-                        └─ stages multi-step workflows as skill proposals
+                        ├─ runs read-only headless review (claude / codex / agy)
+                        ├─ deduplicates & commits lessons to USER.md / MEMORY.md
+                        └─ stages repeated workflows under proposals/
 ```
 
 ## Features
 
-- **Dead-simple agent install:** Hand the repo URL to Antigravity; [`INSTALL.md`](INSTALL.md) drives preflight checks, quick Q&A, installation, and live verification automatically.
-- **Stdlib-only Python 3:** Zero pip packages, zero Docker, zero external vector DB.
-- **Git-versioned plain Markdown:** Durable preferences live in `USER.md`; environment facts, repo conventions, and verified fixes live in `MEMORY.md`. Every update is a clean Git commit you can inspect (`git log -p`) or undo (`git revert <sha>`).
-- **SQLite FTS5 error & correction recall:** Search past failures and fixes across desktop, CLI, and IDE transcripts in milliseconds (`agy_evolve.py search "<keywords>"`).
-- **Automatic 5-minute idle review:** A lightweight macOS `launchd` job (or Linux cron) reviews completed chats once they go quiet, validates structured JSON output, deduplicates entries, and logs every run.
-- **Safe skill lifecycle (`skill-manage`):** Creates and patches only skills tagged `managed-by: agy-self-evolution`; risky changes or edits to external skills are staged under `proposals/` for human review instead of silently overwriting files.
-- **Built-in secret redaction:** Strips common token patterns (`sk-`, `ghp_`, `github_pat_`, `xox*`, `AKIA`, `AIza`, `Bearer`, `api_key=...`) and refuses to commit redacted secrets into memory.
-- **Eval export:** Export anonymized friction signals to JSONL (`export-eval`) for offline prompt/skill optimization (GEPA, `agentdescent`, etc.).
+- **Zero dependencies:** Pure Python 3 stdlib + SQLite FTS5 + Git. No pip installs, no Docker, no cloud database.
+- **One shared brain across agents:** Correct Claude Code once; Codex and Antigravity know it on the next session.
+- **Git-versioned plain Markdown:** Preferences & background live in `~/.gitbrain/USER.md`; repo conventions & verified fixes live in `~/.gitbrain/MEMORY.md`. Every write is an atomic Git commit.
+- **Instant FTS5 error recall:** Search past failures and corrections across all agents (`gitbrain search "CORS"`).
+- **Safe skill evolution (`skill-manage`):** Creates and patches only skills tagged `managed-by: gitbrain`; edits to external skills are staged under `proposals/` for human review.
+- **Secret redaction by default:** Strips common token patterns (`sk-`, `ghp_`, `github_pat_`, `xox*`, `AKIA`, `AIza`, `Bearer`, `api_key=...`) and refuses to commit secrets.
+- **Eval dataset export:** `gitbrain export-eval --out eval.jsonl` exports anonymized friction cases for offline prompt/skill optimizers.
 
 ## CLI Reference
 
 | Command | What it does |
 | --- | --- |
-| `init` | Initialize store directory, `USER.md`, `MEMORY.md`, SQLite FTS5 DB, and local Git repo |
-| `status` | Print store health, character budget usage, indexed sessions, signals, and pending proposals |
-| `memory-add --target user\|memory --text "..." --reason "..."` | Append a deduplicated, secret-checked fact (<500 chars) and auto-commit |
-| `search "<keywords>"` | Full-text FTS5 search over captured session errors and corrections |
-| `scan --days 2` | Incrementally scan recent Antigravity transcripts for friction signals |
-| `signals --unreviewed --limit 60` | List unreviewed errors and explicit user corrections |
-| `skill-list` | List tracked skills with usage counts, patch counts, and 30-day staleness flags |
-| `skill-manage --action create\|patch\|propose\|record-use --name <slug> ...` | Manage reusable procedural skills safely |
-| `idle-status` | Show chats queued for automatic idle review and recent sweep logs |
-| `idle-sweep --idle-seconds 300` | Review chats inactive for at least 5 minutes |
-| `export-eval --out eval.jsonl` | Export redacted friction signals as JSONL for offline evaluation |
+| `gitbrain init` | Initialize `~/.gitbrain`, `USER.md`, `MEMORY.md`, SQLite FTS5 DB, and local Git repo |
+| `gitbrain status` | Print store health, character caps, indexed sessions, signals, and pending proposals |
+| `gitbrain memory-add --target user\|memory --text "..." --reason "..."` | Append a deduplicated, secret-checked rule (<500 chars) and auto-commit |
+| `gitbrain search "<keywords>"` | Full-text FTS5 search across captured errors and corrections |
+| `gitbrain scan --days 7 [--surface all\|claude\|codex\|agy-app\|agy-cli\|agy-ide]` | Scan recent transcripts across coding agents for friction signals |
+| `gitbrain signals --unreviewed --limit 60` | List unreviewed errors and explicit user corrections |
+| `gitbrain inject --format agy\|claude\|plain` | Output SessionStart memory payload in the target agent's format |
+| `gitbrain skill-list` | List tracked skills with usage counts, patch counts, and 30-day staleness flags |
+| `gitbrain skill-manage --action create\|patch\|propose\|record-use --name <slug> ...` | Create, evolve, or propose reusable procedural skills |
+| `gitbrain idle-status` | Show sessions queued for 5-minute idle review and recent sweep logs |
+| `gitbrain idle-sweep --idle-seconds 300 [--provider auto\|claude\|codex\|agy]` | Review idle sessions and commit validated lessons |
+| `gitbrain export-eval --out eval.jsonl` | Export anonymized friction signals as JSONL |
 
 ## Rollback
 
-Because `~/.gemini/self-evolution/` is a standard Git repository:
-
 ```bash
-git -C ~/.gemini/self-evolution log -p -5
-git -C ~/.gemini/self-evolution revert <commit>
+git -C ~/.gitbrain log -p -5
+git -C ~/.gitbrain revert <commit>
 ```
 
 ## Configuration (Environment Variables)
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `AGY_EVOLVE_STORE_DIR` | `~/.gemini/self-evolution` | Git-versioned store & SQLite DB directory |
-| `AGY_EVOLVE_SKILLS_DIR` | `~/.gemini/config/skills` | Antigravity skills directory |
-| `AGY_EVOLVE_MODEL` | `gemini-helium-high` | Model passed to headless `agy` during idle reviews |
-| `AGY_EVOLVE_BIN` | `agy` on `$PATH` (or `~/.local/bin/agy`) | Path to the `agy` CLI binary |
-| `AGY_EVOLVE_READONLY_MEMORY_DIR` | *(unset)* | Optional read-only `USER.md` / `MEMORY.md` directory checked only for deduplication |
-| `AGY_EVOLVE_SKIP_PREFIXES` | *(unset)* | Comma-separated prompt prefixes for automated runs to skip when no friction occurred |
+| `GITBRAIN_HOME` | `~/.gitbrain` | Git-versioned store & SQLite DB directory |
+| `GITBRAIN_SKILLS_DIR` | `~/.agents/skills` | Managed skills directory |
+| `GITBRAIN_PROVIDER` | `auto` | Headless reviewer CLI (`auto`, `claude`, `codex`, or `agy`) |
+| `GITBRAIN_MODEL` | *(provider default)* | Optional model override for idle reviews |
+| `GITBRAIN_READONLY_MEMORY_DIR` | *(unset)* | Optional external `USER.md`/`MEMORY.md` folder checked read-only for deduplication |
+| `GITBRAIN_SKIP_PREFIXES` | *(unset)* | Comma-separated automated prompt prefixes to skip when no friction occurred |
 
 ## Running Tests
 
@@ -104,7 +113,7 @@ git -C ~/.gemini/self-evolution revert <commit>
 python3 -m unittest discover -s tests -v
 ```
 
-Tests run in isolated temporary directories via `AGY_EVOLVE_STORE_DIR` and never touch your real `~/.gemini/self-evolution/` store.
+Tests run in isolated temp directories via `GITBRAIN_HOME` and never touch your real `~/.gitbrain/` or agent configs.
 
 ## Uninstall
 
@@ -112,7 +121,7 @@ Tests run in isolated temporary directories via `AGY_EVOLVE_STORE_DIR` and never
 ./uninstall.sh
 ```
 
-Removes the macOS LaunchAgent / cron entry and the `agy-self-evolution` hook from `~/.gemini/config/hooks.json`, while preserving your learned memory files under `~/.gemini/self-evolution/`.
+Removes hooks, the background LaunchAgent/cron job, and `~/.local/bin/gitbrain`, while keeping your `~/.gitbrain/` memory repository intact.
 
 ## License
 
