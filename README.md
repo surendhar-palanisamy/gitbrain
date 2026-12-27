@@ -4,6 +4,35 @@ A zero-dependency, git-versioned self-evolution engine for **Google Antigravity 
 
 Most coding agents start every session with goldfish memory, or ask you to run a separate vector database, Docker stack, or cloud memory API. `agy-self-evolution` takes the opposite approach: one stdlib-only Python script, a local SQLite FTS5 index, and plain Markdown files committed to a local Git repo so every learned lesson is inspectable and reversible with `git revert`.
 
+## 1-Prompt Install (Recommended)
+
+Paste this directly into **Google Antigravity** (or T3 Code / Claude Code / Codex):
+
+```text
+Install https://github.com/surendhar-palanisamy/agy-self-evolution — follow its INSTALL.md, inspect my setup, ask me the quick config questions, install it automatically, and verify it works.
+```
+
+Your agent will automatically check prerequisites (`./install.sh --check`), ask 3 short questions (idle background review, model, optional starter preferences), wire the lifecycle hooks, and run a live verification check.
+
+<details>
+<summary>Manual CLI install (if you prefer running it yourself)</summary>
+
+```bash
+git clone https://github.com/surendhar-palanisamy/agy-self-evolution.git
+cd agy-self-evolution
+
+# macOS (with 5-minute background idle reviewer):
+./install.sh --with-launchagent
+
+# Linux (with 5-minute background idle reviewer via cron):
+./install.sh --with-cron
+
+# Hooks + manual mode only:
+./install.sh
+```
+
+</details>
+
 ## How it works
 
 ```text
@@ -24,34 +53,14 @@ Most coding agents start every session with goldfish memory, or ask you to run a
 
 ## Features
 
+- **Dead-simple agent install:** Hand the repo URL to Antigravity; [`INSTALL.md`](INSTALL.md) drives preflight checks, quick Q&A, installation, and live verification automatically.
 - **Stdlib-only Python 3:** Zero pip packages, zero Docker, zero external vector DB.
 - **Git-versioned plain Markdown:** Durable preferences live in `USER.md`; environment facts, repo conventions, and verified fixes live in `MEMORY.md`. Every update is a clean Git commit you can inspect (`git log -p`) or undo (`git revert <sha>`).
 - **SQLite FTS5 error & correction recall:** Search past failures and fixes across desktop, CLI, and IDE transcripts in milliseconds (`agy_evolve.py search "<keywords>"`).
-- **Automatic 5-minute idle review:** A lightweight macOS `launchd` job (or Linux cron/systemd timer) reviews completed chats once they go quiet, validates structured JSON output, deduplicates entries, and logs every run.
+- **Automatic 5-minute idle review:** A lightweight macOS `launchd` job (or Linux cron) reviews completed chats once they go quiet, validates structured JSON output, deduplicates entries, and logs every run.
 - **Safe skill lifecycle (`skill-manage`):** Creates and patches only skills tagged `managed-by: agy-self-evolution`; risky changes or edits to external skills are staged under `proposals/` for human review instead of silently overwriting files.
 - **Built-in secret redaction:** Strips common token patterns (`sk-`, `ghp_`, `github_pat_`, `xox*`, `AKIA`, `AIza`, `Bearer`, `api_key=...`) and refuses to commit redacted secrets into memory.
 - **Eval export:** Export anonymized friction signals to JSONL (`export-eval`) for offline prompt/skill optimization (GEPA, `agentdescent`, etc.).
-
-## Quickstart
-
-Requires Python 3.10+, `git`, and Google Antigravity (`agy`).
-
-```bash
-git clone https://github.com/surendhar-palanisamy/agy-self-evolution.git
-cd agy-self-evolution
-
-# Install engine, skill, and Antigravity lifecycle hooks
-./install.sh
-
-# On macOS, also enable the 5-minute background idle reviewer:
-./install.sh --with-launchagent
-```
-
-Check that everything initialized cleanly:
-
-```bash
-python3 ~/.gemini/self-evolution/bin/agy_evolve.py status
-```
 
 ## CLI Reference
 
@@ -80,8 +89,6 @@ git -C ~/.gemini/self-evolution revert <commit>
 
 ## Configuration (Environment Variables)
 
-All paths and defaults can be overridden without editing source code:
-
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `AGY_EVOLVE_STORE_DIR` | `~/.gemini/self-evolution` | Git-versioned store & SQLite DB directory |
@@ -89,7 +96,7 @@ All paths and defaults can be overridden without editing source code:
 | `AGY_EVOLVE_MODEL` | `gemini-helium-high` | Model passed to headless `agy` during idle reviews |
 | `AGY_EVOLVE_BIN` | `agy` on `$PATH` (or `~/.local/bin/agy`) | Path to the `agy` CLI binary |
 | `AGY_EVOLVE_READONLY_MEMORY_DIR` | *(unset)* | Optional read-only `USER.md` / `MEMORY.md` directory checked only for deduplication |
-| `AGY_EVOLVE_SKIP_PREFIXES` | *(unset)* | Comma-separated prompt prefixes for automated cron runs to skip when no friction occurred |
+| `AGY_EVOLVE_SKIP_PREFIXES` | *(unset)* | Comma-separated prompt prefixes for automated runs to skip when no friction occurred |
 
 ## Running Tests
 
@@ -105,7 +112,7 @@ Tests run in isolated temporary directories via `AGY_EVOLVE_STORE_DIR` and never
 ./uninstall.sh
 ```
 
-Removes the macOS LaunchAgent (if installed) and the `agy-self-evolution` entry from `~/.gemini/config/hooks.json`, while keeping your learned memory files under `~/.gemini/self-evolution/` intact.
+Removes the macOS LaunchAgent / cron entry and the `agy-self-evolution` hook from `~/.gemini/config/hooks.json`, while preserving your learned memory files under `~/.gemini/self-evolution/`.
 
 ## License
 

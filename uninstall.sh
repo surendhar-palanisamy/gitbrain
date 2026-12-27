@@ -10,6 +10,13 @@ if [[ "$(uname -s)" == "Darwin" && -f "$PLIST_PATH" ]]; then
   echo "Removed LaunchAgent: $PLIST_PATH"
 fi
 
+if command -v crontab >/dev/null 2>&1; then
+  if crontab -l 2>/dev/null | grep -q "# agy-self-evolution"; then
+    (crontab -l 2>/dev/null | grep -v "# agy-self-evolution" || true) | crontab -
+    echo "Removed cron entry for agy-self-evolution"
+  fi
+fi
+
 if [[ -f "$HOOKS_FILE" ]]; then
   python3 - "$HOOKS_FILE" <<'PY'
 import json, pathlib, sys

@@ -176,6 +176,21 @@ class AgyEvolveTests(unittest.TestCase):
         self.assertEqual(idle.returncode, 0, idle.stderr)
         self.assertEqual(json.loads(idle.stdout)["pending_idle_reviews"], [])
 
+    def test_installer_preflight_check(self) -> None:
+        installer = SCRIPT.parent.parent / "install.sh"
+        res = subprocess.run(
+            ["bash", str(installer), "--check"],
+            env=self.env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        report = json.loads(res.stdout)
+        self.assertTrue(report["python_ok"])
+        self.assertEqual(report["store_dir"], str(self.store_dir))
+        self.assertFalse(report["store_exists"])
+
 
 if __name__ == "__main__":
     unittest.main()
