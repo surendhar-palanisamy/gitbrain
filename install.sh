@@ -3,11 +3,13 @@ set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 STORE_DIR="${GITBRAIN_HOME:-$HOME/.gitbrain}"
+SKILLS_DIR="${GITBRAIN_SKILLS_DIR:-$HOME/.agents/skills}"
 LOCAL_BIN="$HOME/.local/bin"
 
 CHECK_ONLY=0
 WITH_LAUNCHAGENT=0
 WITH_CRON=0
+AUTO_COMMIT=0
 AGENTS_CSV="auto"
 PROVIDER="${GITBRAIN_PROVIDER:-auto}"
 MODEL="${GITBRAIN_MODEL:-}"
@@ -26,6 +28,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --with-cron)
       WITH_CRON=1
+      shift
+      ;;
+    --auto-commit)
+      AUTO_COMMIT=1
       shift
       ;;
     --agents)
@@ -53,8 +59,9 @@ while [[ $# -gt 0 ]]; do
 Usage: ./install.sh [options]
   --check                   Print JSON environment & agent detection report and exit
   --agents <csv|auto>       Comma-separated agents to wire: claude,codex,agy (default: auto)
-  --with-launchagent        Install and load macOS 5-minute idle review LaunchAgent
-  --with-cron               Install 1-minute Linux cron entry for idle-sweep (5-min idle)
+  --with-launchagent        Install and load macOS 5-minute idle review LaunchAgent (proposal-only by default)
+  --with-cron               Install 1-minute Linux cron entry for idle-sweep (proposal-only by default)
+  --auto-commit             Opt in to auto-committing idle-sweep lessons instead of staging proposals
   --provider <name>         Headless reviewer CLI: auto|claude|codex|agy (default: auto)
   --model <name>            Optional model override for idle reviews
   --readonly-memory <dir>   Optional read-only memory directory for deduplication
@@ -80,11 +87,12 @@ if [[ -z "$PYTHON_BIN" ]]; then
 fi
 
 if [[ "$CHECK_ONLY" -eq 1 ]]; then
-  "$PYTHON_BIN" - "$STORE_DIR" <<'PY'
+  "$PYTHON_BIN" - "$STORE_DIR" "$SKILLS_DIR" <<'PY'
 import json, pathlib, platform, shutil, sys
 
 home = pathlib.Path.home()
 store_dir = pathlib.Path(sys.argv[1]).expanduser()
+skills_dir = pathlib.Path(sys.argv[2]).expanduser()
 plist = home / "Library" / "LaunchAgents" / "com.gitbrain.idle.plist"
 
 claude_cli = shutil.which("claude")
@@ -106,10 +114,12 @@ report = {
     "python_ok": sys.version_info >= (3, 10),
     "git": shutil.which("git"),
     "detected_agents": detected,
+    "t3_code_detected": (home / ".t3" / "userdata" / "providers").is_dir(),
     "claude_cli": claude_cli,
     "codex_cli": codex_cli,
     "agy_cli": agy_cli,
     "store_dir": str(store_dir),
+    "skills_dir": str(skills_dir),
     "store_exists": (store_dir / "MEMORY.md").is_file(),
     "launchagent_exists": plist.is_file(),
 }
@@ -119,23 +129,32 @@ PY
 fi
 
 echo "==> Installing gitbrain CLI into $STORE_DIR/bin/gitbrain"
-mkdir -p "$STORE_DIR/bin" "$LOCAL_BIN" "$HOME/.agents/skills/gitbrain"
+mkdir -p "$STORE_DIR/bin" "$LOCAL_BIN" "$SKILLS_DIR/gitbrain"
 cp "$REPO_DIR/bin/gitbrain" "$STORE_DIR/bin/gitbrain"
 chmod +x "$STORE_DIR/bin/gitbrain"
 ln -sf "$STORE_DIR/bin/gitbrain" "$LOCAL_BIN/gitbrain"
 
-echo "==> Installing gitbrain skill into $HOME/.agents/skills/gitbrain/SKILL.md"
-cp "$REPO_DIR/skills/gitbrain/SKILL.md" "$HOME/.agents/skills/gitbrain/SKILL.md"
+echo "==> Installing gitbrain skill into $SKILLS_DIR/gitbrain/SKILL.md"
+cp "$REPO_DIR/skills/gitbrain/SKILL.md" "$SKILLS_DIR/gitbrain/SKILL.md"
 
 echo "==> Initializing gitbrain store ($STORE_DIR)"
-GITBRAIN_HOME="$STORE_DIR" "$PYTHON_BIN" "$STORE_DIR/bin/gitbrain" init
+GITBRAIN_HOME="$STORE_DIR" GITBRAIN_SKILLS_DIR="$SKILLS_DIR" "$PYTHON_BIN" "$STORE_DIR/bin/gitbrain" init
 
 echo "==> Wiring detected coding agents ($AGENTS_CSV)"
-"$PYTHON_BIN" - "$AGENTS_CSV" "$STORE_DIR/bin/gitbrain" "$REPO_DIR/skills/gitbrain/SKILL.md" <<'PY'
-import json, pathlib, shutil, sys
+"$PYTHON_BIN" - "$AGENTS_CSV" "$PYTHON_BIN" "$STORE_DIR" "$STORE_DIR/bin/gitbrain" "$REPO_DIR/skills/gitbrain/SKILL.md" <<'PY'
+import json, pathlib, shlex, shutil, sys
 
-agents_arg, bin_path, skill_src = sys.argv[1:4]
+agents_arg, py_bin, store_dir_raw, bin_path, skill_src = sys.argv[1:6]
 home = pathlib.Path.home()
+store_dir = pathlib.Path(store_dir_raw).expanduser()
+default_store = home / ".gitbrain"
+
+env_prefix = ""
+if store_dir.resolve() != default_store.resolve():
+    env_prefix = f"GITBRAIN_HOME={shlex.quote(str(store_dir))} "
+
+q_py = shlex.quote(py_bin)
+q_bin = shlex.quote(bin_path)
 
 if agents_arg == "auto":
     agents = []
@@ -150,6 +169,29 @@ else:
 
 skill_text = pathlib.Path(skill_src).read_text(encoding="utf-8")
 
+
+def is_gitbrain_hook(item: object) -> bool:
+    if not isinstance(item, dict):
+        return False
+    cmd = str(item.get("command", ""))
+    return "bin/gitbrain" in cmd or "gitbrain inject" in cmd or "gitbrain stop-hook" in cmd
+
+
+def strip_gitbrain_from_claude_entries(entries: list) -> list:
+    """Remove only gitbrain hook items while preserving any unrelated user hooks in the same entry."""
+    cleaned = []
+    for entry in entries:
+        if not isinstance(entry, dict) or not isinstance(entry.get("hooks"), list):
+            cleaned.append(entry)
+            continue
+        remaining = [h for h in entry["hooks"] if not is_gitbrain_hook(h)]
+        if remaining:
+            new_entry = dict(entry)
+            new_entry["hooks"] = remaining
+            cleaned.append(new_entry)
+    return cleaned
+
+
 # 1. Google Antigravity (~/.gemini/config/hooks.json + skills/gitbrain)
 if "agy" in agents:
     cfg = home / ".gemini" / "config"
@@ -158,8 +200,8 @@ if "agy" in agents:
     hooks_path = cfg / "hooks.json"
     data = json.loads(hooks_path.read_text(encoding="utf-8")) if hooks_path.is_file() else {}
     data["gitbrain"] = {
-        "SessionStart": [{"type": "command", "command": f"python3 {bin_path} inject --format agy", "timeout": 5}],
-        "Stop": [{"type": "command", "command": f"python3 {bin_path} stop-hook", "timeout": 10}],
+        "SessionStart": [{"type": "command", "command": f"{env_prefix}{q_py} {q_bin} inject --format agy", "timeout": 5}],
+        "Stop": [{"type": "command", "command": f"{env_prefix}{q_py} {q_bin} stop-hook", "timeout": 10}],
     }
     hooks_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     print(f"  - Wired Antigravity hooks ({hooks_path}) & skill")
@@ -175,15 +217,11 @@ if "claude" in agents:
 
     def upsert_claude_hook(event: str, cmd: str) -> None:
         entries = hooks.setdefault(event, [])
-        # Remove previous gitbrain entries to keep idempotent
-        entries[:] = [
-            e for e in entries
-            if not any("gitbrain" in str(h.get("command", "")) for h in (e.get("hooks") or []) if isinstance(h, dict))
-        ]
+        entries[:] = strip_gitbrain_from_claude_entries(entries)
         entries.append({"hooks": [{"type": "command", "command": cmd}]})
 
-    upsert_claude_hook("SessionStart", f"python3 {bin_path} inject --format claude")
-    upsert_claude_hook("Stop", f"python3 {bin_path} stop-hook")
+    upsert_claude_hook("SessionStart", f"{env_prefix}{q_py} {q_bin} inject --format claude")
+    upsert_claude_hook("Stop", f"{env_prefix}{q_py} {q_bin} stop-hook")
     settings_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     print(f"  - Wired Claude Code hooks ({settings_path}) & skill")
 
@@ -195,7 +233,7 @@ if "codex" in agents:
     print(f"  - Installed Codex skill ({codex_skill / 'SKILL.md'})")
 
 if not agents:
-    print("  - No specific agent configs detected; installed universal CLI & ~/.agents/skills/gitbrain")
+    print("  - No specific agent configs detected; installed universal CLI & skill")
 PY
 
 if [[ "$WITH_LAUNCHAGENT" -eq 1 ]]; then
@@ -206,11 +244,11 @@ if [[ "$WITH_LAUNCHAGENT" -eq 1 ]]; then
     PLIST_PATH="$PLIST_DIR/com.gitbrain.idle.plist"
     mkdir -p "$PLIST_DIR"
     "$PYTHON_BIN" - "$REPO_DIR/templates/com.gitbrain.idle.plist.tmpl" "$PLIST_PATH" \
-      "$PYTHON_BIN" "$STORE_DIR" "$HOME" "$PROVIDER" "$MODEL" "$READONLY_MEMORY" "$SKIP_PREFIXES" <<'PY'
+      "$PYTHON_BIN" "$STORE_DIR" "$HOME" "$PROVIDER" "$MODEL" "$READONLY_MEMORY" "$SKIP_PREFIXES" "$AUTO_COMMIT" <<'PY'
 import pathlib, sys
 from xml.sax.saxutils import escape
 
-tmpl_path, out_path, py_bin, store_dir, home_dir, provider, model, ro_mem, skip_pref = sys.argv[1:]
+tmpl_path, out_path, py_bin, store_dir, home_dir, provider, model, ro_mem, skip_pref, auto_commit = sys.argv[1:]
 extra_env = f"    <key>GITBRAIN_HOME</key>\n    <string>{escape(store_dir)}</string>\n"
 if provider:
     extra_env += f"    <key>GITBRAIN_PROVIDER</key>\n    <string>{escape(provider)}</string>\n"
@@ -220,6 +258,8 @@ if ro_mem:
     extra_env += f"    <key>GITBRAIN_READONLY_MEMORY_DIR</key>\n    <string>{escape(ro_mem)}</string>\n"
 if skip_pref:
     extra_env += f"    <key>GITBRAIN_SKIP_PREFIXES</key>\n    <string>{escape(skip_pref)}</string>\n"
+if auto_commit == "1":
+    extra_env += "    <key>GITBRAIN_AUTO_COMMIT</key>\n    <string>1</string>\n"
 
 content = pathlib.Path(tmpl_path).read_text(encoding="utf-8")
 content = (
@@ -241,11 +281,12 @@ if [[ "$WITH_CRON" -eq 1 ]]; then
   [[ -n "$MODEL" ]] && ENV_PREFIX="$ENV_PREFIX GITBRAIN_MODEL=$(printf '%q' "$MODEL")"
   [[ -n "$READONLY_MEMORY" ]] && ENV_PREFIX="$ENV_PREFIX GITBRAIN_READONLY_MEMORY_DIR=$(printf '%q' "$READONLY_MEMORY")"
   [[ -n "$SKIP_PREFIXES" ]] && ENV_PREFIX="$ENV_PREFIX GITBRAIN_SKIP_PREFIXES=$(printf '%q' "$SKIP_PREFIXES")"
-  CRON_LINE="* * * * * $ENV_PREFIX $PYTHON_BIN $STORE_DIR/bin/gitbrain idle-sweep --idle-seconds 300 >> $STORE_DIR/state/cron.log 2>&1 # gitbrain"
+  [[ "$AUTO_COMMIT" -eq 1 ]] && ENV_PREFIX="$ENV_PREFIX GITBRAIN_AUTO_COMMIT=1"
+  CRON_LINE="* * * * * $ENV_PREFIX $(printf '%q' "$PYTHON_BIN") $(printf '%q' "$STORE_DIR/bin/gitbrain") idle-sweep --idle-seconds 300 >> $(printf '%q' "$STORE_DIR/state/cron.log") 2>&1 # gitbrain"
   (crontab -l 2>/dev/null | grep -v "# gitbrain" || true; echo "$CRON_LINE") | crontab -
   echo "==> Installed cron job for idle-sweep"
 fi
 
 echo ""
 echo "Done! Verify with:"
-echo "  $STORE_DIR/bin/gitbrain status"
+echo "  $(printf '%q' "$STORE_DIR/bin/gitbrain") status"

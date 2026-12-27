@@ -12,8 +12,8 @@ Clone the repo (or use the current directory if already cloned) and run:
 
 This prints a JSON report showing:
 - `os`, `python3`, `python_ok` (>= 3.10), `git`
-- Which coding agents & config directories are present: `detected_agents` (`claude`, `codex`, `agy`), `claude_cli`, `codex_cli`, `agy_cli`
-- Existing store status (`store_dir`, `store_exists`, `launchagent_exists`)
+- Which coding agents & config directories are present: `detected_agents` (`claude`, `codex`, `agy`), `t3_code_detected`, `claude_cli`, `codex_cli`, `agy_cli`
+- Existing store status (`store_dir`, `skills_dir`, `store_exists`, `launchagent_exists`)
 
 If `python_ok` is `false` or `git` is missing, tell the user the exact 1-line install command (`brew install python git` on macOS, `sudo apt install python3 git` on Debian/Ubuntu) and wait.
 
@@ -22,9 +22,10 @@ If `python_ok` is `false` or `git` is missing, tell the user the exact 1-line in
 Ask the user these 3 questions in one compact turn (state the recommended defaults so replying **"yes"** accepts everything):
 
 1. **Agents to wire:** Show the agents detected in Step 1 (e.g., `claude`, `codex`, `agy`) and confirm wiring all of them into one shared `~/.gitbrain` store *(Recommended: all detected agents)*.
-2. **Background 5-minute idle review:** Enable automatic review of quiet chats?
-   - **macOS (Recommended):** Yes (`--with-launchagent`, runs every 60s, reviews chats idle >= 5 min)
-   - **Linux (Recommended):** Yes (`--with-cron`) or manual sweeps only
+2. **Optional background 5-minute idle review (proposal-only by default):**
+   - **Offline-only (no background LLM calls):** Skip background reviewer (`./install.sh`) — use `gitbrain scan`, `gitbrain search`, and `gitbrain memory-add` locally.
+   - **macOS (Recommended if they want idle proposals):** `--with-launchagent` (runs every 60s, stages proposals in `~/.gitbrain/proposals/` after 5 min idle; pass `--auto-commit` only if the user explicitly opts in).
+   - **Linux:** `--with-cron` or manual sweeps only.
    - **Reviewer CLI:** Auto-detect (`--provider auto`) or pin `claude`, `codex`, or `agy`.
 3. **Starter preferences (optional):** Ask for 1–2 sentences about their stack, communication style, or rules to seed `USER.md` right away (and whether they have an existing memory folder to deduplicate against read-only).
 
@@ -35,12 +36,16 @@ Wait for the user's answer before running Step 3.
 Run `./install.sh` with the user's choices:
 
 ```bash
-# Example (macOS default):
+# Example (offline core + hooks/skills):
+./install.sh
+
+# Example (macOS + proposal-only background idle reviewer):
 ./install.sh --with-launchagent --provider auto
 
 # Optional flags:
 #   --agents claude,codex,agy
 #   --with-cron
+#   --auto-commit
 #   --model <model-name>
 #   --readonly-memory /path/to/existing/memories
 #   --skip-prefixes "Daily report,Automated check"
@@ -55,16 +60,21 @@ If the user shared starter preferences in Step 2, save each concise rule (<500 c
   --reason "Initial gitbrain setup"
 ```
 
-## Step 4 — Verify Everything Works
+## Step 4 — Verify Everything Works (Including Hooks)
 
-Run all 3 checks and confirm exit code `0`:
+Run all 4 checks and confirm exit code `0`:
 
 ```bash
+~/.gitbrain/bin/gitbrain --version
 ~/.gitbrain/bin/gitbrain status
 ~/.gitbrain/bin/gitbrain inject --format plain >/dev/null && echo "inject OK"
-~/.gitbrain/bin/gitbrain idle-status
+echo '{}' | ~/.gitbrain/bin/gitbrain stop-hook && echo "stop-hook OK"
 ```
 
-Completion criterion: `status` reports the initialized Git repo at `~/.gitbrain`, hooks/skills are wired for every selected agent, `inject` succeeds, and (if enabled) the background idle reviewer is loaded.
+Verify that Git only tracks durable Markdown files (never `state/evolution.db` or `bin/gitbrain`):
 
-Report a short checklist of what was installed, where `USER.md` and `MEMORY.md` live (`~/.gitbrain/`), and how to roll back (`git -C ~/.gitbrain revert <commit>`) or uninstall (`./uninstall.sh`).
+```bash
+git -C ~/.gitbrain ls-files
+```
+
+Report a short checklist of what was installed, where `USER.md` and `MEMORY.md` live (`~/.gitbrain/`), whether idle review is proposal-only or offline, and how to roll back (`git -C ~/.gitbrain revert <commit>`) or uninstall (`./uninstall.sh`).
