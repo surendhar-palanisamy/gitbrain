@@ -255,15 +255,6 @@ def ensure_layout() -> None:
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
-    else:
-        # Migrate legacy stores: untrack state/ and bin/ from index without deleting files on disk.
-        subprocess.run(
-            ["git", "rm", "-q", "--cached", "--ignore-unmatch", "-r", "state", "bin"],
-            cwd=str(STORE_DIR),
-            check=False,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
 
 
 def _normalize_rel_git_path(rel_path: str) -> str:
@@ -787,6 +778,42 @@ def _tail_markdown_to_cap(clean_md: str, cap: int) -> str:
 def cmd_init(_args: argparse.Namespace) -> int:
     conn = open_db()
     conn.close()
+    # Ensure .gitignore covers state/ and bin/ even on pre-existing stores, and commit legacy untrack if needed.
+    existing_gi = GITIGNORE_FILE.read_text(encoding="utf-8", errors="replace") if GITIGNORE_FILE.is_file() else ""
+    if "state/" not in existing_gi or "bin/" not in existing_gi:
+        merged = (existing_gi.rstrip() + "\n\n" + STORE_GITIGNORE_CONTENT) if existing_gi.strip() else STORE_GITIGNORE_CONTENT
+        _atomic_write(GITIGNORE_FILE, merged)
+    rm_res = subprocess.run(
+        ["git", "rm", "-q", "--cached", "--ignore-unmatch", "-r", "state", "bin"],
+        cwd=str(STORE_DIR),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if rm_res.returncode == 0:
+        has_legacy_rm = (
+            subprocess.run(
+                ["git", "diff", "--cached", "--quiet", "--", "state", "bin"],
+                cwd=str(STORE_DIR),
+                check=False,
+            ).returncode
+            != 0
+        )
+        if has_legacy_rm:
+            subprocess.run(
+                ["git", "add", "--", ".gitignore"],
+                cwd=str(STORE_DIR),
+                check=False,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            subprocess.run(
+                ["git", "commit", "-q", "-m", "chore: untrack local state and cli binary"],
+                cwd=str(STORE_DIR),
+                check=False,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
     committed, err = git_commit("chore: initialize gitbrain store", [".gitignore", "MEMORY.md", "USER.md"])
     if err:
         print(json.dumps({"ok": False, "error": err}, indent=2))
@@ -915,9 +942,10 @@ def append_idle_log(line: str) -> None:
 def append_review_digest(title: str, lines: list[str]) -> tuple[pathlib.Path, str | None]:
     REVIEWS_DIR.mkdir(parents=True, exist_ok=True)
     digest = REVIEWS_DIR / f"{today_local()}.md"
+    existed_before = digest.exists()
     existing = (
         digest.read_text(encoding="utf-8", errors="replace")
-        if digest.exists()
+        if existed_before
         else f"# gitbrain Review ({today_local()})\n\n"
     )
     safe_title = redact(title)
@@ -926,7 +954,7 @@ def append_review_digest(title: str, lines: list[str]) -> tuple[pathlib.Path, st
     _atomic_write(digest, existing + block)
     _committed, err = git_commit(f"review({today_local()}): {clip(safe_title, 60)}", [f"reviews/{digest.name}"])
     if err:
-        if existing:
+        if existed_before:
             _atomic_write(digest, existing)
         else:
             digest.unlink(missing_ok=True)
