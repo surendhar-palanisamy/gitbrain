@@ -42,7 +42,7 @@ cd gitbrain
 | **Claude Code** | `~/.claude/projects/*/*.jsonl` | Yes (`--format claude`) | Yes | `claude -p` |
 | **Google Antigravity** | `~/.gemini/antigravity*/brain/` | Yes (`--format agy`) | Yes | `agy --print` |
 | **Codex CLI** | `~/.codex/sessions/**/*.jsonl` | Via skill / `--format plain` | Via `scan` | `codex exec` |
-| **T3 Code** | Scans `~/.t3/userdata/providers/antigravity/*/antigravity-acp/brain/` + underlying Claude/Codex sessions | Inherits hooks from underlying Antigravity / Claude provider | Inherits provider Stop hook | Auto-detected CLI |
+| **T3 Code** (GUI wrapper) | Scans Antigravity ACP (`~/.t3/userdata/providers/antigravity/...`) + Claude/Codex sessions | Claude provider only (via `~/.claude/settings.json`); Antigravity ACP uses `SKILL.md`/rules | Claude provider only; Antigravity ACP via `gitbrain scan` | Requires `claude`, `codex`, or `agy` CLI |
 
 ## How it works
 
@@ -80,7 +80,7 @@ cd gitbrain
 | `gitbrain status` | Print store health, character caps, indexed sessions, signals, and pending proposals |
 | `gitbrain memory-add --target user\|memory --text "..." --reason "..."` | Append a deduplicated, secret-checked rule (<500 chars) and auto-commit |
 | `gitbrain search "<keywords>"` | Full-text FTS5 search across captured errors and corrections |
-| `gitbrain scan --days 7 [--surface all\|claude\|codex\|agy-app\|agy-cli\|agy-ide]` | Scan recent transcripts across coding agents for friction signals |
+| `gitbrain scan --days 7 [--surface all\|claude\|codex\|agy-app\|agy-cli\|agy-ide\|t3-agy]` | Scan recent transcripts across coding agents for friction signals |
 | `gitbrain signals --unreviewed --limit 60` | List unreviewed errors and explicit user corrections |
 | `gitbrain inject --format agy\|claude\|plain` | Output SessionStart memory payload in the target agent's format |
 | `gitbrain skill-list` | List tracked skills with usage counts, patch counts, and 30-day staleness flags |
