@@ -90,17 +90,17 @@ cd gitbrain
 ## Security, Privacy & Limitations
 
 - **What stays 100% local:** `init`, `scan`, `search`, `signals`, `memory-add`, `inject`, `skill-manage`, `status`, and `export-eval` make zero network calls and require no LLM API keys.
-- **What leaves your machine (only during `idle-sweep`):** Running `gitbrain idle-sweep` sends secret-redacted error signals and a short redacted conversation excerpt to whichever CLI provider you already authenticate with (`claude`, `codex`, or `agy`). If you want strictly offline operation, simply skip `--with-launchagent` / `--with-cron`.
-- **Proposal-only by default:** Because transcripts are untrusted input, `idle-sweep` stages suggested lessons as Markdown files in `~/.gitbrain/proposals/` instead of modifying `USER.md` or `MEMORY.md` directly. Pass `--auto-commit` (or set `GITBRAIN_AUTO_COMMIT=1`) only if you explicitly want unattended commits.
+- **What leaves your machine (only during `idle-sweep`):** Running `gitbrain idle-sweep` sends **only** secret-redacted error signals and a short redacted conversation excerpt to whichever CLI provider you already authenticate with (`claude`, `codex`, or `agy`). Existing `USER.md`, `MEMORY.md`, and any external read-only memory directory are **never** sent in reviewer prompts (deduplication happens locally). `claude` and `codex` receive prompts over `stdin`; `agy --print` receives its prompt via CLI argument. Note that only `claude` enforces full tool denial (`--tools ""`); `codex` (`--sandbox read-only`) and `agy` (`--mode plan --sandbox`) block writes in an empty working directory rather than disabling every read tool. If you want strictly offline operation, skip `--with-launchagent` / `--with-cron`.
+- **Proposal-only by default:** Because transcripts are untrusted input, `idle-sweep` stages suggested lessons as local Markdown files in `~/.gitbrain/proposals/` (and logs a local digest under `~/.gitbrain/reviews/`) instead of modifying `USER.md` or `MEMORY.md` directly. Pass `--auto-commit` (or set `GITBRAIN_AUTO_COMMIT=1`) only if you explicitly want unattended memory edits.
 - **Strict Git allowlist:** `~/.gitbrain/.gitignore` excludes `state/`, `bin/`, and `*.db*`, and `git_commit` refuses to stage anything outside allowlisted Markdown paths (`USER.md`, `MEMORY.md`, `proposals/`, `reviews/`, `archive/`, `skills/`). Your SQLite transcript index is never committed to Git history.
 - **Secret filtering limits:** Built-in regexes block and redact common tokens (API keys, GitHub/npm/Slack/AWS tokens, JWTs, PEM headers, `Bearer`, `Cookie`, DB credentials in URLs, `password=`/`secret=`) across `memory-add` (even with `--force`), `skill-manage`, commit messages, and review digests. Regex matching is defense-in-depth, not a formal DLP guarantee — review proposals before committing sensitive repos.
-- **Token-bounded injection:** `inject` defaults to `16,000` characters total (`GITBRAIN_INJECT_MAX_CHARS`), preserving the Markdown header plus the most recent entries so SessionStart prompts do not silently explode.
+- **Token-bounded injection:** `inject` defaults to `16,000` characters total (`GITBRAIN_INJECT_MAX_CHARS`, roughly ~4k tokens), preserving the Markdown header plus the most recent entries so SessionStart prompts do not silently explode.
 
 ## CLI Reference
 
 | Command | What it does |
 | --- | --- |
-| `gitbrain --version` | Print `gitbrain` version (`0.1.0`) |
+| `gitbrain --version` | Print `gitbrain` version (`0.1.1`) |
 | `gitbrain init` | Initialize `~/.gitbrain`, `.gitignore`, `USER.md`, `MEMORY.md`, SQLite FTS5 DB, and local Git repo |
 | `gitbrain status` | Print store health, character caps, indexed sessions, signals, and pending proposals |
 | `gitbrain memory-add --target user\|memory --text "..." --reason "..."` | Locked, secret-checked, deduplicated append + allowlisted Git commit |

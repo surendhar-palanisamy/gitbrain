@@ -86,8 +86,12 @@ for sdir in skill_candidates:
     seen.add(resolved)
     skill_md = sdir / "SKILL.md"
     if skill_md.is_file() and "managed-by: gitbrain" in skill_md.read_text(encoding="utf-8", errors="replace"):
-        shutil.rmtree(sdir)
-        print(f"Removed installed skill: {sdir}")
+        skill_md.unlink()
+        try:
+            sdir.rmdir()
+            print(f"Removed installed skill: {sdir}")
+        except OSError:
+            print(f"Removed {skill_md} (kept non-empty directory {sdir} with user files)")
 PY
 fi
 
